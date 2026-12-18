@@ -1,102 +1,104 @@
-# RoboArm — voice-guided robot drawing
+# Friday: a voice-controlled robot drawing arm
 
-An SO-101 follower drawing project built from recorded leader/follower demonstrations, calibrated pen-tip kinematics, trajectory smoothing, MuJoCo experiments, and an ElevenLabs voice-feedback interface.
+Built at the UCSC AI Hackathon (October 2026) by Dhruva Uppaluri, Shubh Mehta, Harsh Gupta
+and Rishi Chandrasekaran.
 
-**Current focus: drawing on paper.** Updated October 11, 2026.
+Say "Friday, draw a smiley face" and a low-cost SO-101 robot arm draws it on paper, asks how
+it looked, and adjusts the next attempt based on what you say.
 
-## What works today
+## Why
 
-| Component | Evidence and current scope |
-|---|---|
-| Physical demonstration capture | Recorded leader actions, follower joint positions, and sent commands at about 30 Hz. |
-| Physical 9 | A demonstration-derived, reshaped loop was executed and described by the operator as “basically perfect(ish).” The saved routine shortens its stem; the saved routine was run again through the Oct 11 voice session and the operator called it perfect (not independently measured). |
-| Physical smiley face | Two eye dots and a smile curve were executed; a second version increased modeled pen lift from 20 to 40 mm. The operator selected that version to preserve. |
-| Return to rest | Both saved routines include a smooth return to the session's saved resting pose, leaving torque enabled. |
-| Z predictor | Fitted across seven paired recordings, with held-out evaluations and stress tests. This is an offline prediction model, not an online XYZ correction controller. |
-| MuJoCo drawing | Recorded-path and generated-text/shape simulations, with rendered scenes, ink comparisons, and videos. Simulated agreement is not measured physical writing accuracy. |
-| Voice feedback | Implemented client tools, persistent run ratings, preferred revisions, and bounded correction generation. Offline tests pass. On Oct 11 the live loop ran end to end: spoken request on a Mac → ElevenLabs agent → SSH → AMD controller → physical smiley and 9, each reported complete; the operator called the 9 "perfect" by voice. One session, judged by the operator; no ink measurement. |
+The standard SO-101 demo is picking up a cube, which makes it hard to tell whether the robot
+is improving. A drawing shows every error, and anyone can describe what's wrong in plain
+words, like "the eyes are too close." We built a voice agent around that idea, so spoken
+feedback directly changes the next drawing.
 
-## Start here
+## What we achieved
 
-- **Run or inspect saved drawings:** [physical routines](roboalgo/examples/PHYSICAL_ROUTINES.md).
-- **Connect ElevenLabs:** [voice feedback setup](voice/feedback/README.md) and [agent instructions](voice/feedback/agent_prompt.txt).
-- **Understand the predictor:** [RoboAlgo](roboalgo/README.md).
-- **Inspect modeling and simulation:** [drawing and friction model](friday_voice_drawing_and_friction_model/README.md).
-- **Continue on another machine:** [current handoff](handoffs/START-HERE.md).
+- **The full voice loop ran live.** On October 11 a spoken request on a Mac went through an
+  ElevenLabs voice agent, over SSH to the AMD controller, and to the physical arm. Both
+  saved drawings, a smiley face and the number 9, completed, and the operator called the 9
+  "perfect" by voice.
+- **Pen-tip calibration from arm poses.** We touched one dot from six arm poses and solved a
+  least-squares fit for the pen-tip offset. It came out at about 38.5 mm, close to the
+  measured 1.5 inches.
+- **A servo response model fitted from recordings, without force sensors.** We modelled the
+  follower servos as a delayed first-order response across seven recordings, plus a small
+  correction for pen height. With one recording held out at a time, the mean height error
+  was 5.93 mm.
+- **Feedback that persists.** Approving a drawing records +1 and keeps that exact version.
+  Rejecting it records −1 and proposes a bounded change to one of four parameters: lift
+  height, the 9's stem length, smile depth, or eye spacing.
 
-## How the drawing workflow fits together
+![Leader command, predicted follower and recorded follower for one recording](friday_voice_drawing_and_friction_model/analysis/examples/follow_leader_214924/prediction_vs_recorded.png)
 
-1. Teleoperate a drawing and record measured follower motion alongside leader targets.
-2. Convert joints to estimated pen coordinates using the calibrated geometric model.
-3. Smooth the demonstration or impose a requested shape, such as two dots and a symmetric smile.
-4. Solve pen-tip inverse kinematics to produce six-channel joint-command CSVs.
-5. Execute with calibration, serial ownership, torque, timing, and tracking checks; log observations.
-6. Use the operator's feedback to prepare a revised candidate and retain approved versions.
+## How it works
 
-The deployed drawing routines use generated joint targets. The learned Z predictor is evaluated separately; it is not silently applied during physical playback. Model coordinates and servo tracking do not directly measure ink position or pen pressure.
+1. Teleoperate a drawing with the leader arm and record the follower's motion at about 30 Hz.
+2. Convert joint angles to pen-tip coordinates using the calibrated geometry.
+3. Smooth the demonstration, or generate a shape such as two eye dots and a smile arc.
+4. Solve pen-tip inverse kinematics to get joint commands, with smooth starts and stops.
+5. Run the drawing on the arm, then ask the user for feedback and save or revise it.
 
-## Voice and feedback
+## What went wrong, and what we changed
 
-“Draw a smiley” selects a saved routine. After a completed physical run, the agent asks for feedback. Approval records +1 and selects the exact revision; rejection records −1 and allows a correction proposal. Supported adjustments are lift height, 9 stem length, smile depth, and eye spacing. A candidate is executed when the user requests a test.
+- **The shoulder slumped** in a hover test and pushed the pen into the paper, so we dropped
+  fully autonomous drawing and replayed paths derived from demonstrations.
+- **Geometry is imprecise:** repeated touches of one dot disagreed by about 10 mm, and the
+  four paper corners did not close by about 22 mm.
+- **Two processes fought over one arm's serial ports**, so the controller now allows a
+  single owner.
+- **The Bluetooth speaker would not pair with the AMD PC**, so the voice client moved to a Mac
+  and only the tool calls travel over SSH.
+- **The optional OpenAI step ran out of API credits** during testing. It was only tested with
+  mocked responses; the working path sends feedback from ElevenLabs straight to the bounded
+  planner.
 
-### OpenAI/Codex API status: theoretical integration
+## Limits
 
-The proposed flow is **ElevenLabs feedback → OpenAI interprets corrections → bounded planner → candidate trajectory**. This remains a placeholder for the demo. Adapter scaffolding was prepared and tested with mocked responses, but the live API test returned `credit_balance_exhausted`; no successful live model-generated adjustment was verified.
+Drawing quality was judged by the operator, in one session; ink and pen pressure were not
+measured. The live loop has run end to end once, so repeatability is untested. The servo
+response model is evaluated offline and does not yet correct the arm while it draws. This is
+feedback-driven adjustment with saved preferences, not a trained reinforcement-learning
+policy.
 
-The supported alternative is **ElevenLabs → `propose` directly**, using the four allowed drawing parameters. This path does not require OpenAI API credits. Configure the original five client tools; the optional `request_adjustment` tool should not be used for this demo. The live loop has been exercised once (see Voice feedback above); repeatability is untested.
+## Running it
 
-This is human-feedback adaptation with persistent preferences. It is not a trained reinforcement-learning policy, and it does not execute arbitrary code generated by a language model.
-
-From a Python environment with NumPy, run the offline workflow tests:
+Offline tests (no robot needed):
 
 ```bash
 python -m pip install numpy
 python -m unittest discover -s voice/feedback -p 'test_*.py'
 ```
 
-For microphone dry runs, install `elevenlabs[pyaudio]`, set `ELEVENLABS_API_KEY` and `ELEVENLABS_AGENT_ID`, configure the five client tools, then run:
+Voice dry run, which does not move the robot: install `elevenlabs[pyaudio]`, set
+`ELEVENLABS_API_KEY` and `ELEVENLABS_AGENT_ID`, configure the five client tools described in
+[the voice setup](voice/feedback/README.md), then run:
 
 ```bash
 python voice/feedback/elevenlabs_bridge.py
 ```
 
-This defaults to **no robot movement**. Physical mode requires the configured LeRobot station and its serial devices, calibration, helper scripts, pen mount, and paper layout. See the [full setup](voice/feedback/README.md) before using `--physical`. A Mac-to-station transport is available: the Mac runs the voice client and forwards the five tools over SSH to the AMD controller (see [Mac voice](voice/feedback/MAC_VOICE.md)). Dry and physical runs of the 9 and smiley completed through it on Oct 11.
-
-## Setup and units
-
-- Paper: **220 × 275 mm**; captured inset drawing rectangle: **170 × 235 mm**.
-- Physical body-joint commands: degrees; gripper: calibrated percentage. MuJoCo joints use radians.
-- Drawing waypoints: paper coordinates in millimeters. Predictor inputs use the robot base frame; these frames are not interchangeable.
-- Pen protrusion was approximately 1.5 inches; fitted tip and paper transforms remain approximate.
-- Saved routines depend on the same physical arrangement and the session's calibration. A 40 mm modeled lift is not a measured 40 mm tip clearance.
-
-## Selected visuals
-
-| Comparison | Output |
-|---|---|
-| Leader/predicted/recorded follower, run 214924 | [Chart](friday_voice_drawing_and_friction_model/analysis/examples/follow_leader_214924/prediction_vs_recorded.png) |
-| Other runs | [211211](friday_voice_drawing_and_friction_model/analysis/examples/follow_leader_211211/prediction_vs_recorded.png), [213515](friday_voice_drawing_and_friction_model/analysis/examples/follow_leader_213515/prediction_vs_recorded.png) |
-| All-seven Z comparison | [Chart](roboalgo/artifacts/early_z_comparison.png) |
-| Predictor stress test | [Chart](roboalgo/artifacts/stress_test.png) |
-| Demonstration and smoothed 9 | [Chart](roboalgo/examples/9_physical/smoothed_demo/demo_vs_smoothed_9.png) |
-| Smiley target geometry | [Preview](roboalgo/examples/smiley_physical/high_lift_smiley/smiley_preview.png) |
-| Generated dog model comparison | [Chart](friday_voice_drawing_and_friction_model/simulation/examples/cartoon_dog_model_check.png) |
+Physical mode (`--physical`) needs the LeRobot station with its serial devices, calibration,
+pen mount and paper layout. See [the voice setup](voice/feedback/README.md) and
+[Mac voice over SSH](voice/feedback/MAC_VOICE.md).
 
 ## Repository map
 
-| Folder | Purpose |
-|---|---|
-| `roboalgo/` | Predictor, validation, physical path preparation, saved 9 and smiley routines. |
-| `voice/feedback/` | Current ElevenLabs bridge, feedback controller, bounded planner, tests. |
-| `friday_voice_drawing_and_friction_model/` | Source recordings, fitting, text/stroke generation, MuJoCo drawing experiments. |
-| `hardware/drawing/` | Earlier physical-session archive: calibration, recorder, camera references, fault history. |
-| `handoffs/` | Current entry point and dated historical records. |
-| `so101_sim/model/` | Shared arm XML and meshes required by the drawing simulations. |
+| Folder | Contents |
+| --- | --- |
+| `roboalgo/` | servo response model, validation, saved 9 and smiley routines ([README](roboalgo/README.md), [routines](roboalgo/examples/PHYSICAL_ROUTINES.md)) |
+| `voice/feedback/` | ElevenLabs bridge, feedback controller, bounded planner, tests |
+| `friday_voice_drawing_and_friction_model/` | recordings, model fitting, shape generation, MuJoCo drawing experiments ([README](friday_voice_drawing_and_friction_model/README.md)) |
+| `hardware/drawing/` | earlier physical-session archive: calibration, recorder, fault history |
+| `handoffs/` | session notes ([start here](handoffs/START-HERE.md)) |
+| `so101_sim/model/` | SO-101 arm model and meshes used by the simulations |
 
-## Known limits
-
-Physical drawing quality is currently judged by operator feedback. Pen pressure is not measured. Geometry fitting has millimeter-scale errors, and sparse-sample Z stress testing exposed a large pointwise miss (126.7 mm). Neither small internal IK residuals nor successful command completion prove real ink accuracy. New geometry/contact changes remain candidates until physically evaluated.
+Paper is 220 × 275 mm, with a 170 × 235 mm drawing area. Saved routines depend on the same
+physical setup and calibration.
 
 ## Attribution
 
-SO-101 models and meshes originate from [TheRobotStudio/SO-ARM100](https://github.com/TheRobotStudio/SO-ARM100/tree/main/Simulation/SO101), with the [Apache 2.0 notice](so101_sim/model/LICENSE-APACHE-2.0). The upstream license notice is preserved with the shared assets.
+The SO-101 models and meshes come from
+[TheRobotStudio/SO-ARM100](https://github.com/TheRobotStudio/SO-ARM100/tree/main/Simulation/SO101)
+under the [Apache 2.0 license](so101_sim/model/LICENSE-APACHE-2.0).
